@@ -29,7 +29,7 @@ export default {
           await sendMessage(
             env.TELEGRAM_TOKEN,
             chatId,
-            "হ্যালো! আমি তোমার <b>AI Study Helper</b> 📚\n\nতুমি আমাকে যেকোনো পড়াশোনার প্রশ্ন লিখে পাঠাতে পারো অথবা বইয়ের/অঙ্কের <b>ছবি তুলে পাঠাতে পারো</b>—আমি সহজ বাংলায় সমাধান করে দেব!"
+            "হ্যালো! আমি তোমার <b>AI Study Helper (Groq Powered)</b> ⚡📚\n\nতুমি আমাকে যেকোনো পড়াশোনার প্রশ্ন লিখে পাঠাতে পারো অথবা বইয়ের/অঙ্কের <b>ছবি তুলে পাঠাতে পারো</b>—আমি সহজ বাংলায় সমাধান করে দেব!"
           );
           return new Response("OK");
         }
@@ -37,10 +37,15 @@ export default {
         // টাইপিং ইন্ডিকেটর দেখানো
         await sendChatAction(env.TELEGRAM_TOKEN, chatId, "typing");
 
-        let parts = [];
+        const systemPrompt =
+          "তুমি একজন দক্ষ ও বন্ধুভাবাপন্ন বাংলাদেশি SSC স্টাডি টিউটর। সহজ, পরিষ্কার ও নির্ভুল বাংলায় উত্তর দাও। গণিত বা বিজ্ঞানের সমস্যা হলে ধাপে ধাপে সমাধান করো। অতিরিক্ত Markdown চিহ্ন (যেমন ** বা ###) ব্যবহার করা থেকে বিরত থাকো।";
 
-        // ছবি থাকলে তা ডাউনলোড করে Base64-এ কনভার্ট করা
+        let model = "llama-3.3-70b-versatile";
+        let messages = [];
+
+        // ছবি থাকলে ভিশন মডেল ব্যবহার করা
         if (message.photo && message.photo.length > 0) {
+          model = "llama-3.2-11b-vision-preview";
           const photo = message.photo[message.photo.length - 1]; // সর্বোচ্চ কোয়ালিটি
           const fileInfoRes = await fetch(
             `https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/getFile?file_id=${photo.file_id}`
@@ -53,55 +58,68 @@ export default {
             const imgBuffer = await imgRes.arrayBuffer();
             const base64Image = arrayBufferToBase64(imgBuffer);
 
-            parts.push({
-              inlineData: {
-                mimeType: "image/jpeg",
-                data: base64Image
+            const promptText = text
+              ? `${systemPrompt}\n\nছাত্রের প্রশ্ন: ${text}`
+              : `${systemPrompt}\n\nএই ছবিটি ভালোভাবে দেখে এর সমাধান বা ব্যাখ্যা সহজ বাংলায় দাও।`;
+
+            messages = [
+              {
+                role: "user",
+                content: [
+                  { type: "text", text: promptText },
+                  {
+                    type: "image_url",
+                    image_url: {
+                      url: `data:image/jpeg;base64,${base64Image}`
+                    }
+                  }
+                ]
               }
-            });
+            ];
           }
+        } else {
+          // শুধু টেক্সট প্রশ্ন হলে
+          messages = [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: text }
+          ];
         }
 
-        // প্রম্পট সেট করা
-        const systemPrompt =
-          "তুমি একজন দক্ষ ও বন্ধুভাবাপন্ন বাংলাদেশি SSC স্টাডি টিউটর। সহজ, পরিষ্কার ও নির্ভুল বাংলায় উত্তর দাও। গণিত বা বিজ্ঞানের সমস্যা হলে ধাপে ধাপে সমাধান করো। অতিরিক্ত Markdown চিহ্ন (যেমন ** বা ###) ব্যবহার করা থেকে বিরত থাকো।";
-
-        const userQuery = text
-          ? `${systemPrompt}\n\nছাত্রের প্রশ্ন: ${text}`
-          : `${systemPrompt}\n\nএই ছবিটি ভালোভাবে দেখে এর সমাধান বা ব্যাখ্যা সহজ বাংলায় দাও।`;
-
-        parts.push({ text: userQuery });
-
-        // Gemini API কল করা
-        const geminiRes = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${env.GEMINI_API_KEY}`,
+        // Groq API কল করা
+        const groqRes = await fetch(
+          "https://api.groq.com/openai/v1/chat/completions",
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              "Authorization": `Bearer ${env.GROQ_API_KEY}`
+            },
             body: JSON.stringify({
-              contents: [{ parts }]
+              model: model,
+              messages: messages,
+              temperature: 0.7,
+              max_tokens: 2048
             })
           }
         );
 
-        const geminiData = await geminiRes.json();
+        const groqData = await groqRes.json();
 
         let reply =
           "দুঃখিত, এই মুহূর্তে উত্তর তৈরি করতে সমস্যা হচ্ছে। একটু পরে আবার চেষ্টা করো।";
         if (
-          geminiData.candidates &&
-          geminiData.candidates[0]?.content?.parts?.[0]?.text
+          groqData.choices &&
+          groqData.choices[0]?.message?.content
         ) {
-          reply = geminiData.candidates[0].content.parts[0].text;
-        } else if (geminiData.error) {
-          reply = `API Error: ${geminiData.error.message}`;
+          reply = groqData.choices[0].message.content;
+        } else if (groqData.error) {
+          reply = `Groq API Error: ${groqData.error.message}`;
         }
 
         // প্রাইভেট চ্যাটে এবং মেসেজ ছোট হলে স্ট্রিমিং ইফেক্ট ব্যবহার করা
         if (isPrivateChat && reply.length <= 3900) {
           await sendStreamingMessage(env.TELEGRAM_TOKEN, chatId, reply);
         } else {
-          // বড় উত্তর বা গ্রুপ চ্যাটের ক্ষেত্রে সাধারণভাবে ভাগ করে পাঠানো
           await sendLongMessage(env.TELEGRAM_TOKEN, chatId, reply);
         }
       } catch (err) {
@@ -110,7 +128,7 @@ export default {
       return new Response("OK");
     }
 
-    return new Response("AI Study Helper Bot is running!");
+    return new Response("AI Study Helper Bot (Groq) is running!");
   }
 };
 
@@ -130,7 +148,6 @@ async function sendStreamingMessage(token, chatId, rawText) {
   const safeText = escapeHtml(rawText);
   const lines = safeText.split("\n").filter((line) => line.trim() !== "");
 
-  // যদি এক লাইনের উত্তর হয়, তবে সরাসরি পাঠিয়ে দেওয়া
   if (lines.length <= 1) {
     await sendMessage(token, chatId, safeText);
     return;
@@ -138,8 +155,6 @@ async function sendStreamingMessage(token, chatId, rawText) {
 
   const draftId = Math.floor(100000000000 + Math.random() * 900000000000);
   let fullText = "";
-
-  // লাইনের সংখ্যা খুব বেশি হলে প্রতি ধাপে কিছুটা দ্রুত দেখানোর জন্য ডিলে অ্যাডজাস্ট করা
   const delayMs = lines.length > 10 ? 300 : 500;
 
   for (let i = 0; i < lines.length; i++) {
@@ -157,7 +172,6 @@ async function sendStreamingMessage(token, chatId, rawText) {
         })
       });
     } catch (e) {
-      // ড্রাফট ফেইল করলেও মূল মেসেজ পাঠানো বন্ধ হবে না
       console.error("Draft error:", e);
     }
 
@@ -183,7 +197,7 @@ async function sendMessage(token, chatId, text) {
   });
 }
 
-// বড় উত্তর ভাগ করে পাঠানোর ফাংশন (Telegram limit 4096 chars)
+// বড় উত্তর ভাগ করে পাঠানোর ফাংশন
 async function sendLongMessage(token, chatId, rawText) {
   const safeText = escapeHtml(rawText);
   const maxLength = 4000;
